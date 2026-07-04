@@ -102,7 +102,7 @@ app.get(/.*/, (_request, response) => {
 });
 
 app.listen(port, "127.0.0.1", () => {
-  console.log(`Writing coach API running on http://127.0.0.1:${port}`);
+  console.log(`DraftLens API running on http://127.0.0.1:${port}`);
 });
 
 function normalizePayload(body = {}) {

@@ -29,7 +29,7 @@ export function createPdfBuffer({ markdown, comments = [], includeComments = fal
       bufferPages: true,
       info: {
         Title: title || "Markdown Export",
-        Creator: "Markdown Writing Coach"
+        Creator: "DraftLens"
       }
     });
 

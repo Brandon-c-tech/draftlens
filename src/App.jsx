@@ -1,6 +1,7 @@
 import {
   Brain,
   Check,
+  Copy,
   Download,
   FileDown,
   FileText,
@@ -48,6 +49,7 @@ export default function App() {
   const [exportIncludeComments, setExportIncludeComments] = useState(false);
   const [exportState, setExportState] = useState("idle");
   const [exportError, setExportError] = useState("");
+  const [copyState, setCopyState] = useState("idle");
   const [lastDeepText, setLastDeepText] = useState("");
   const lastEditAt = useRef(Date.now());
   const lastQuickText = useRef("");
@@ -122,6 +124,12 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [codexJob]);
 
+  useEffect(() => {
+    if (copyState !== "copied") return;
+    const timer = window.setTimeout(() => setCopyState("idle"), 1400);
+    return () => window.clearTimeout(timer);
+  }, [copyState]);
+
   async function runQuickReview(trigger = "manual") {
     lastQuickText.current = markdown;
     setQuickState("running");
@@ -193,6 +201,16 @@ export default function App() {
     }
   }
 
+  async function copyFullText() {
+    try {
+      await writeClipboardText(markdown);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+      window.setTimeout(() => setCopyState("idle"), 1800);
+    }
+  }
+
   function exportMarkdownFile() {
     const title = exportTitle(headings);
     const content = buildMarkdownExport(markdown, comments, exportIncludeComments);
@@ -231,7 +249,7 @@ export default function App() {
         <section className="workspace">
           <header className="topbar">
             <div>
-              <div className="eyebrow">Markdown Writing Coach</div>
+              <div className="eyebrow">DraftLens</div>
               <h1>写作台</h1>
             </div>
             <div className="toolbar" aria-label="actions">
@@ -240,6 +258,12 @@ export default function App() {
                 <span>实时 Markdown</span>
               </div>
               <CostPill cost={cost} openaiReady={status?.openai} />
+              <IconButton
+                label={copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制全文"}
+                title="复制全文"
+                icon={Copy}
+                onClick={copyFullText}
+              />
               <IconButton
                 label="导出"
                 title="导出"
@@ -571,6 +595,25 @@ function downloadBlob(blob, filename) {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function writeClipboardText(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.left = "-9999px";
+  textarea.style.top = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand("copy");
+  textarea.remove();
+  if (!copied) throw new Error("Copy failed");
 }
 
 function exportTitle(headings) {

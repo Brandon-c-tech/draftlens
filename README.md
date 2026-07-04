@@ -11,6 +11,7 @@ A local Markdown writing workspace with a Notion-like rich editor and an agentic
 - Agentic comment operations: create, update, delete, or no-op.
 - Optional Codex CLI review flow.
 - Local estimated API cost tracking.
+- Export to Markdown or PDF, with an option to include comments.
 
 ## Run Locally
 

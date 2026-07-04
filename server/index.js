@@ -8,6 +8,7 @@ import {
   openAIReview,
   parseHeadings
 } from "./review.js";
+import { createPdfBuffer, safeFilename } from "./export.js";
 import { getCostSummary } from "./usage.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,6 +33,22 @@ app.get("/api/status", async (_request, response) => {
 
 app.get("/api/cost", async (_request, response) => {
   response.json(await getCostSummary());
+});
+
+app.post("/api/export/pdf", async (request, response) => {
+  const payload = normalizeExportPayload(request.body);
+  try {
+    const buffer = await createPdfBuffer(payload);
+    response.setHeader("Content-Type", "application/pdf");
+    const filename = safeFilename(payload.title || "writing-export");
+    response.setHeader(
+      "Content-Disposition",
+      `attachment; filename="writing-export.pdf"; filename*=UTF-8''${encodeURIComponent(`${filename}.pdf`)}`
+    );
+    response.send(buffer);
+  } catch (error) {
+    response.status(500).json({ error: error.message });
+  }
 });
 
 app.post("/api/review/quick", async (request, response) => {
@@ -95,6 +112,16 @@ function normalizePayload(body = {}) {
     headings: Array.isArray(body.headings) && body.headings.length ? body.headings : parseHeadings(markdown),
     comments: Array.isArray(body.comments) ? body.comments : [],
     trigger: body.trigger === "auto" ? "auto" : "manual"
+  };
+}
+
+function normalizeExportPayload(body = {}) {
+  const markdown = typeof body.markdown === "string" ? body.markdown : "";
+  return {
+    markdown,
+    comments: Array.isArray(body.comments) ? body.comments : [],
+    includeComments: Boolean(body.includeComments),
+    title: typeof body.title === "string" ? body.title : "writing-export"
   };
 }
 

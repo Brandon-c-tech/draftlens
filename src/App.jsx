@@ -1,13 +1,16 @@
 import {
   Brain,
   Check,
+  Download,
+  FileDown,
   FileText,
   ListTree,
   Pencil,
   RefreshCw,
   Sparkles,
   TerminalSquare,
-  Trash2
+  Trash2,
+  X
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import RichMarkdownEditor from "./RichMarkdownEditor.jsx";
@@ -41,6 +44,10 @@ export default function App() {
   const [codexJob, setCodexJob] = useState(null);
   const [cost, setCost] = useState(null);
   const [autoDeep, setAutoDeep] = useState(true);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportIncludeComments, setExportIncludeComments] = useState(false);
+  const [exportState, setExportState] = useState("idle");
+  const [exportError, setExportError] = useState("");
   const [lastDeepText, setLastDeepText] = useState("");
   const lastEditAt = useRef(Date.now());
   const lastQuickText = useRef("");
@@ -186,47 +193,89 @@ export default function App() {
     }
   }
 
+  function exportMarkdownFile() {
+    const title = exportTitle(headings);
+    const content = buildMarkdownExport(markdown, comments, exportIncludeComments);
+    downloadBlob(new Blob([content], { type: "text/markdown;charset=utf-8" }), `${safeFilename(title)}.md`);
+    setExportDialogOpen(false);
+  }
+
+  async function exportPdfFile() {
+    setExportState("pdf");
+    setExportError("");
+    try {
+      const response = await fetch("/api/export/pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          markdown,
+          comments,
+          includeComments: exportIncludeComments,
+          title: exportTitle(headings)
+        })
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const blob = await response.blob();
+      downloadBlob(blob, `${safeFilename(exportTitle(headings))}.pdf`);
+      setExportDialogOpen(false);
+    } catch (error) {
+      setExportError(error.message || "PDF export failed");
+    } finally {
+      setExportState("idle");
+    }
+  }
+
   return (
-    <main className="app-shell">
-      <section className="workspace">
-        <header className="topbar">
-          <div>
-            <div className="eyebrow">Markdown Writing Coach</div>
-            <h1>写作台</h1>
-          </div>
-          <div className="toolbar" aria-label="actions">
-            <div className="mode-pill" title="Markdown 所见即所得">
-              <Pencil size={16} />
-              <span>实时 Markdown</span>
+    <>
+      <main className="app-shell">
+        <section className="workspace">
+          <header className="topbar">
+            <div>
+              <div className="eyebrow">Markdown Writing Coach</div>
+              <h1>写作台</h1>
             </div>
-            <CostPill cost={cost} openaiReady={status?.openai} />
-            <IconButton
-              label="快评"
-              title="快评"
-              icon={Sparkles}
-              onClick={() => runQuickReview("manual")}
-              busy={quickState === "running"}
-            />
-            <IconButton
-              label="深评"
-              title="深评"
-              icon={Brain}
-              onClick={() => startDeepReview("manual")}
-              busy={deepJob?.status === "running" || deepJob?.status === "queued"}
-            />
-            <IconButton
-              label="Codex"
-              title="Codex"
-              icon={TerminalSquare}
-              onClick={startCodexReview}
-              busy={codexJob?.status === "running" || codexJob?.status === "queued"}
-            />
-            <label className="toggle" title="自动深评">
-              <input type="checkbox" checked={autoDeep} onChange={(event) => setAutoDeep(event.target.checked)} />
-              <span>自动深评</span>
-            </label>
-          </div>
-        </header>
+            <div className="toolbar" aria-label="actions">
+              <div className="mode-pill" title="Markdown 所见即所得">
+                <Pencil size={16} />
+                <span>实时 Markdown</span>
+              </div>
+              <CostPill cost={cost} openaiReady={status?.openai} />
+              <IconButton
+                label="导出"
+                title="导出"
+                icon={Download}
+                onClick={() => {
+                  setExportError("");
+                  setExportDialogOpen(true);
+                }}
+              />
+              <IconButton
+                label="快评"
+                title="快评"
+                icon={Sparkles}
+                onClick={() => runQuickReview("manual")}
+                busy={quickState === "running"}
+              />
+              <IconButton
+                label="深评"
+                title="深评"
+                icon={Brain}
+                onClick={() => startDeepReview("manual")}
+                busy={deepJob?.status === "running" || deepJob?.status === "queued"}
+              />
+              <IconButton
+                label="Codex"
+                title="Codex"
+                icon={TerminalSquare}
+                onClick={startCodexReview}
+                busy={codexJob?.status === "running" || codexJob?.status === "queued"}
+              />
+              <label className="toggle" title="自动深评">
+                <input type="checkbox" checked={autoDeep} onChange={(event) => setAutoDeep(event.target.checked)} />
+                <span>自动深评</span>
+              </label>
+            </div>
+          </header>
 
         <div className="editor-wrap">
           <RichMarkdownEditor value={markdown} onChange={handleMarkdownChange} />
@@ -291,8 +340,21 @@ export default function App() {
             onRemove={removeComment}
           />
         </section>
-      </aside>
-    </main>
+        </aside>
+      </main>
+      {exportDialogOpen ? (
+        <ExportDialog
+          includeComments={exportIncludeComments}
+          onIncludeCommentsChange={setExportIncludeComments}
+          onClose={() => setExportDialogOpen(false)}
+          onExportMarkdown={exportMarkdownFile}
+          onExportPdf={exportPdfFile}
+          busy={exportState === "pdf"}
+          error={exportError}
+          commentsCount={comments.length}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -362,6 +424,59 @@ function CostPill({ cost, openaiReady }) {
   );
 }
 
+function ExportDialog({
+  includeComments,
+  onIncludeCommentsChange,
+  onClose,
+  onExportMarkdown,
+  onExportPdf,
+  busy,
+  error,
+  commentsCount
+}) {
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <section
+        className="export-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="导出"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header className="export-head">
+          <h2>导出</h2>
+          <button className="icon-only" title="关闭" onClick={onClose}>
+            <X size={17} />
+          </button>
+        </header>
+
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={includeComments}
+            onChange={(event) => onIncludeCommentsChange(event.target.checked)}
+          />
+          <span>带 comments</span>
+          <small>{commentsCount}</small>
+        </label>
+
+        <div className="export-actions">
+          <button className="export-button secondary" onClick={onExportMarkdown}>
+            <FileText size={17} />
+            <span>.md</span>
+          </button>
+          <button className="export-button primary" onClick={onExportPdf} disabled={busy}>
+            <FileDown size={17} className={busy ? "spin" : ""} />
+            <span>PDF</span>
+          </button>
+        </div>
+
+        {error ? <p className="export-error">{error}</p> : null}
+      </section>
+    </div>
+  );
+}
+
 function parseHeadings(markdown) {
   return markdown
     .split(/\r?\n/)
@@ -416,6 +531,62 @@ function commentKey(comment) {
   return [comment.type, comment.headingId, comment.category, comment.comment, comment.suggestion].join("|");
 }
 
+function buildMarkdownExport(markdown, comments, includeComments) {
+  const body = markdown.trimEnd();
+  if (!includeComments || comments.length === 0) return `${body}\n`;
+  return `${body}\n\n---\n\n${formatCommentsMarkdown(comments)}\n`;
+}
+
+function formatCommentsMarkdown(comments) {
+  const grouped = new Map();
+  for (const comment of comments) {
+    const heading = comment.headingText || "整篇文档";
+    if (!grouped.has(heading)) grouped.set(heading, []);
+    grouped.get(heading).push(comment);
+  }
+
+  const sections = ["## 写作评论"];
+  for (const [heading, items] of grouped) {
+    sections.push("", `### ${heading}`);
+    for (const comment of items) {
+      sections.push(
+        "",
+        `- **${typeLabel(comment.type)} / ${categoryLabel(comment.category)} / ${severityLabel(comment.severity)}**`
+      );
+      if (comment.quote) sections.push(`  - 引用：${comment.quote}`);
+      if (comment.comment) sections.push(`  - 评论：${comment.comment}`);
+      if (comment.suggestion) sections.push(`  - 建议：${comment.suggestion}`);
+      if (comment.replaceWith) sections.push(`  - 可替换为：${comment.replaceWith}`);
+    }
+  }
+  return sections.join("\n");
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportTitle(headings) {
+  return headings[0]?.text || "writing-export";
+}
+
+function safeFilename(name) {
+  const safe = (name || "writing-export")
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+  return safe || "writing-export";
+}
+
 async function postJson(url, payload) {
   const response = await fetch(url, {
     method: "POST",
@@ -451,6 +622,10 @@ function categoryLabel(category) {
     tone: "语气",
     markdown: "MD"
   }[category] || category;
+}
+
+function severityLabel(severity) {
+  return { low: "轻", medium: "中", high: "高" }[severity] || severity || "中";
 }
 
 function jobLabel(job, label) {

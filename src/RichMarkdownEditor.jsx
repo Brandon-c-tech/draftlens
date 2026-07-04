@@ -53,30 +53,35 @@ export default function RichMarkdownEditor({ value, onChange }) {
     commit(nextBlocks, { id, offset: caretOffset });
   }
 
-  function handleInput(event, block) {
+  function handleInput(event) {
     if (composing.current || event.nativeEvent?.isComposing) return;
-    const text = event.currentTarget.textContent || "";
-    updateBlock(block.id, text, getCaretOffset(event.currentTarget));
+    const active = getActiveBlockInfo(event.currentTarget, blocks);
+    if (!active) return;
+    updateBlock(active.block.id, active.element.textContent || "", getCaretOffset(active.element));
   }
 
-  function handleKeyDown(event, block, index) {
+  function handleKeyDown(event) {
     if (composing.current || event.nativeEvent?.isComposing) return;
+    const active = getActiveBlockInfo(event.currentTarget, blocks);
+    if (!active) return;
+    const { block, element, index } = active;
+    const selectedBlocks = getSelectedBlockInfos(event.currentTarget, blocks);
+    const selection = window.getSelection();
+    const isCollapsed = !selection || selection.rangeCount === 0 || selection.isCollapsed;
 
     if (event.key === "Tab") {
       event.preventDefault();
-      const element = refs.current.get(block.id);
       const caret = element ? getCaretOffset(element) : block.text.length;
-      if (block.type === "code") {
+      const indentTargets = selectedBlocks.length ? selectedBlocks : [active];
+      if (block.type === "code" && indentTargets.length === 1) {
         if (!event.shiftKey) insertTextAtCaret(block, index, "\t");
         return;
       }
-      adjustIndent(block, event.shiftKey ? -1 : 1, caret);
+      adjustIndent(indentTargets, event.shiftKey ? -1 : 1, { id: block.id, offset: caret });
       return;
     }
 
-    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-      const element = refs.current.get(block.id);
-      if (!element) return;
+    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && isCollapsed) {
       const caret = getCaretOffset(element);
       const goingUp = event.key === "ArrowUp";
       const targetIndex = goingUp ? index - 1 : index + 1;
@@ -91,7 +96,6 @@ export default function RichMarkdownEditor({ value, onChange }) {
 
     if (event.key === "Enter") {
       event.preventDefault();
-      const element = refs.current.get(block.id);
       const caret = element ? getCaretOffset(element) : block.text.length;
       const before = block.text.slice(0, caret);
       const after = block.text.slice(caret);
@@ -120,12 +124,11 @@ export default function RichMarkdownEditor({ value, onChange }) {
     }
 
     if (event.key === "Backspace") {
-      const element = refs.current.get(block.id);
       const caret = element ? getCaretOffset(element) : block.text.length;
       const indent = getBlockIndent(block);
-      if (caret === 0 && indent > 0 && canIndentType(block.type)) {
+      if (isCollapsed && caret === 0 && indent > 0 && canIndentType(block.type)) {
         event.preventDefault();
-        adjustIndent(block, -1, 0);
+        adjustIndent([active], -1, { id: block.id, offset: 0 });
         return;
       }
 
@@ -158,22 +161,25 @@ export default function RichMarkdownEditor({ value, onChange }) {
     commit(nextBlocks, { id: block.id, offset: caret + insertion.length });
   }
 
-  function adjustIndent(block, delta, caretOffset) {
-    if (!canIndentType(block.type)) return;
-    const currentIndent = getBlockIndent(block);
-    const nextIndent = clampIndent(currentIndent + delta);
-    if (nextIndent === currentIndent) return;
-    const nextBlocks = blocks.map((item) => (item.id === block.id ? { ...item, indent: nextIndent } : item));
-    commit(nextBlocks, { id: block.id, offset: caretOffset });
+  function adjustIndent(targets, delta, focus) {
+    const targetIds = new Set(targets.filter(({ block }) => canIndentType(block.type)).map(({ block }) => block.id));
+    if (!targetIds.size) return;
+    const nextBlocks = blocks.map((item) => {
+      if (!targetIds.has(item.id)) return item;
+      return { ...item, indent: clampIndent(getBlockIndent(item) + delta) };
+    });
+    commit(nextBlocks, focus);
   }
 
-  function handlePaste(event, block, index) {
+  function handlePaste(event) {
     if (composing.current || event.nativeEvent?.isComposing) return;
+    const active = getActiveBlockInfo(event.currentTarget, blocks);
+    if (!active) return;
+    const { block, element, index } = active;
     const text = event.clipboardData.getData("text/plain");
     if (!text.includes("\n")) return;
     event.preventDefault();
 
-    const element = refs.current.get(block.id);
     const caret = element ? getCaretOffset(element) : block.text.length;
     const before = block.text.slice(0, caret);
     const after = block.text.slice(caret);
@@ -191,7 +197,24 @@ export default function RichMarkdownEditor({ value, onChange }) {
   }
 
   return (
-    <div className="rich-editor" aria-label="Markdown editor">
+    <div
+      className="rich-editor"
+      aria-label="Markdown editor"
+      contentEditable
+      suppressContentEditableWarning
+      onCompositionStart={() => {
+        composing.current = true;
+      }}
+      onCompositionEnd={(event) => {
+        composing.current = false;
+        const active = getActiveBlockInfo(event.currentTarget, blocks);
+        if (!active) return;
+        updateBlock(active.block.id, active.element.textContent || "", getCaretOffset(active.element));
+      }}
+      onInput={handleInput}
+      onKeyDown={handleKeyDown}
+      onPaste={handlePaste}
+    >
       {blocks.map((block, index) => {
         const Tag = tagForBlock(block.type);
         return (
@@ -205,20 +228,7 @@ export default function RichMarkdownEditor({ value, onChange }) {
             data-block-focus={block.id}
             data-indent={getBlockIndent(block)}
             style={{ "--indent-level": getBlockIndent(block) }}
-            contentEditable
-            suppressContentEditableWarning
             data-placeholder={placeholderForBlock(block, index)}
-            onCompositionStart={() => {
-              composing.current = true;
-            }}
-            onCompositionEnd={(event) => {
-              composing.current = false;
-              const text = event.currentTarget.textContent || "";
-              updateBlock(block.id, text, getCaretOffset(event.currentTarget));
-            }}
-            onInput={(event) => handleInput(event, block)}
-            onKeyDown={(event) => handleKeyDown(event, block, index)}
-            onPaste={(event) => handlePaste(event, block, index)}
           >
             {block.text}
           </Tag>
@@ -398,10 +408,46 @@ function placeholderForBlock(block, index) {
   return "继续写...";
 }
 
+function getActiveBlockInfo(root, blocks) {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return null;
+  const element = closestBlockElement(selection.focusNode, root) || closestBlockElement(selection.anchorNode, root);
+  if (!element) return null;
+  const id = element.dataset.blockFocus;
+  const index = blocks.findIndex((block) => block.id === id);
+  if (index < 0) return null;
+  return { element, block: blocks[index], index };
+}
+
+function getSelectedBlockInfos(root, blocks) {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return [];
+  const range = selection.getRangeAt(0);
+  return Array.from(root.querySelectorAll("[data-block-focus]"))
+    .filter((element) => {
+      try {
+        return range.intersectsNode(element);
+      } catch {
+        return false;
+      }
+    })
+    .map((element) => {
+      const index = blocks.findIndex((block) => block.id === element.dataset.blockFocus);
+      return index >= 0 ? { element, block: blocks[index], index } : null;
+    })
+    .filter(Boolean);
+}
+
+function closestBlockElement(node, root) {
+  if (!node) return null;
+  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  if (!element || !root.contains(element)) return null;
+  return element.closest("[data-block-focus]");
+}
+
 function focusBlock(id, offset) {
   const element = document.querySelector(`[data-block-focus="${id}"]`) || null;
   if (element) {
-    element.focus();
     setCaretOffset(element, offset);
   }
 }
@@ -449,7 +495,8 @@ function getLineHeight(element) {
 }
 
 function setCaretOffset(element, offset) {
-  element.focus();
+  const host = element.closest("[contenteditable='true']") || element;
+  host.focus();
   const textNode = ensureTextNode(element);
   const range = document.createRange();
   range.setStart(textNode, Math.min(offset, textNode.textContent.length));

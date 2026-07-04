@@ -1,0 +1,94 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decision", "comments", "retireCommentIds", "reviseComments", "summary"],
+  "properties": {
+    "decision": {
+      "type": "string",
+      "enum": ["acted", "noop"]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "retireCommentIds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reviseComments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "severity", "comment", "suggestion"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["low", "medium", "high"]
+          },
+          "comment": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "comments": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope",
+          "headingId",
+          "headingText",
+          "severity",
+          "category",
+          "quote",
+          "comment",
+          "suggestion",
+          "replaceWith"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": ["document", "section", "paragraph", "sentence", "heading"]
+          },
+          "headingId": {
+            "type": "string"
+          },
+          "headingText": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["low", "medium", "high"]
+          },
+          "category": {
+            "type": "string",
+            "enum": ["structure", "clarity", "style", "logic", "tone", "markdown"]
+          },
+          "quote": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          },
+          "replaceWith": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

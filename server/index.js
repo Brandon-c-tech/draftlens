@@ -1,0 +1,143 @@
+import express from "express";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  codexReview,
+  fallbackReview,
+  normalizeResult,
+  openAIReview,
+  parseHeadings
+} from "./review.js";
+import { getCostSummary } from "./usage.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, "..");
+const app = express();
+const port = Number(process.env.PORT || 8787);
+const jobs = new Map();
+
+app.use(express.json({ limit: "4mb" }));
+
+app.get("/api/status", async (_request, response) => {
+  response.json({
+    openai: Boolean(process.env.OPENAI_API_KEY),
+    codex: true,
+    quickModel: process.env.OPENAI_QUICK_MODEL || "gpt-5.5",
+    deepModel: process.env.OPENAI_DEEP_MODEL || "gpt-5.5",
+    codexModel: process.env.CODEX_REVIEW_MODEL || process.env.OPENAI_DEEP_MODEL || "gpt-5.5",
+    cost: await getCostSummary()
+  });
+});
+
+app.get("/api/cost", async (_request, response) => {
+  response.json(await getCostSummary());
+});
+
+app.post("/api/review/quick", async (request, response) => {
+  const payload = normalizePayload(request.body);
+  try {
+    const result = await withFallback(() => openAIReview({ mode: "quick", ...payload }), payload, "quick");
+    response.json(result);
+  } catch (error) {
+    response.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/review/deep", (request, response) => {
+  const payload = normalizePayload(request.body);
+  const job = createJob("deep");
+  response.json(job);
+  runJob(job.id, async () => {
+    return withFallback(() => openAIReview({ mode: "deep", ...payload }), payload, "deep");
+  });
+});
+
+app.post("/api/review/codex", (request, response) => {
+  const payload = normalizePayload(request.body);
+  const job = createJob("codex");
+  response.json(job);
+  runJob(job.id, async () => {
+    try {
+      return await codexReview({ ...payload, cwd: rootDir });
+    } catch (error) {
+      return {
+        ...normalizeResult(fallbackReview(payload.markdown, payload.headings, "codex", payload.trigger), "codex", "local"),
+        warning: `Codex review failed: ${error.message}`
+      };
+    }
+  });
+});
+
+app.get("/api/jobs/:jobId", (request, response) => {
+  const job = jobs.get(request.params.jobId);
+  if (!job) {
+    response.status(404).json({ error: "Job not found" });
+    return;
+  }
+  response.json(job);
+});
+
+const distDir = path.join(rootDir, "dist");
+app.use(express.static(distDir));
+app.get(/.*/, (_request, response) => {
+  response.sendFile(path.join(distDir, "index.html"));
+});
+
+app.listen(port, "127.0.0.1", () => {
+  console.log(`Writing coach API running on http://127.0.0.1:${port}`);
+});
+
+function normalizePayload(body = {}) {
+  const markdown = typeof body.markdown === "string" ? body.markdown : "";
+  return {
+    markdown,
+    headings: Array.isArray(body.headings) && body.headings.length ? body.headings : parseHeadings(markdown),
+    comments: Array.isArray(body.comments) ? body.comments : [],
+    trigger: body.trigger === "auto" ? "auto" : "manual"
+  };
+}
+
+async function withFallback(task, payload, mode) {
+  try {
+    return await task();
+  } catch (error) {
+    return {
+      ...fallbackReview(payload.markdown, payload.headings, mode, payload.trigger),
+      source: "local",
+      warning: error.message
+    };
+  }
+}
+
+function createJob(type) {
+  const id = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const job = {
+    id,
+    type,
+    status: "queued",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    result: null,
+    error: null
+  };
+  jobs.set(id, job);
+  return job;
+}
+
+async function runJob(id, task) {
+  const job = jobs.get(id);
+  if (!job) return;
+  job.status = "running";
+  job.updatedAt = new Date().toISOString();
+  try {
+    job.result = await task();
+    job.status = "done";
+  } catch (error) {
+    job.error = error.message;
+    job.status = "error";
+  } finally {
+    job.updatedAt = new Date().toISOString();
+    jobs.set(id, job);
+  }
+}

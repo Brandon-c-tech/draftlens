@@ -5,6 +5,8 @@ import {
   Download,
   FileDown,
   FileText,
+  GitCommitHorizontal,
+  History,
   ListTree,
   Pencil,
   RefreshCw,
@@ -14,6 +16,13 @@ import {
   X
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  finalizePendingChange,
+  groupChangesIntoCommits,
+  hydrateHistoryChange,
+  mergePendingChange,
+  serializeChangeText
+} from "./history.js";
 import RichMarkdownEditor from "./RichMarkdownEditor.jsx";
 
 const starterMarkdown = `# 一个新的想法
@@ -34,9 +43,11 @@ const starterMarkdown = `# 一个新的想法
 const quickDelayMs = 1400;
 const deepIdleMs = 12000;
 const minDeepDelta = 180;
+const historyStorageKey = "draftlens.history.changes.v1";
 
 export default function App() {
   const [markdown, setMarkdown] = useState(() => localStorage.getItem("writing-coach.md") || starterMarkdown);
+  const [historyChanges, setHistoryChanges] = useState(() => loadHistoryChanges());
   const [comments, setComments] = useState([]);
   const [activeHeading, setActiveHeading] = useState("document");
   const [status, setStatus] = useState(null);
@@ -50,19 +61,34 @@ export default function App() {
   const [exportState, setExportState] = useState("idle");
   const [exportError, setExportError] = useState("");
   const [copyState, setCopyState] = useState("idle");
+  const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
+  const [historyAiCommits, setHistoryAiCommits] = useState([]);
+  const [historyAiState, setHistoryAiState] = useState("idle");
+  const [historyAiError, setHistoryAiError] = useState("");
   const [lastDeepText, setLastDeepText] = useState("");
   const lastEditAt = useRef(Date.now());
   const lastQuickText = useRef("");
   const hasUserEdited = useRef(false);
+  const pendingHistoryChange = useRef(null);
+  const historyFlushTimer = useRef(null);
 
   const headings = useMemo(() => parseHeadings(markdown), [markdown]);
   const groupedComments = useMemo(() => groupComments(comments, headings), [comments, headings]);
   const metrics = useMemo(() => getMetrics(markdown), [markdown]);
+  const historyCommits = useMemo(() => groupChangesIntoCommits(historyChanges), [historyChanges]);
+  const visibleHistoryCommits = useMemo(
+    () => materializeAiCommits(historyAiCommits, historyChanges) || historyCommits,
+    [historyAiCommits, historyChanges, historyCommits]
+  );
 
   useEffect(() => {
     localStorage.setItem("writing-coach.md", markdown);
     lastEditAt.current = Date.now();
   }, [markdown]);
+
+  useEffect(() => {
+    localStorage.setItem(historyStorageKey, JSON.stringify(historyChanges.slice(-300)));
+  }, [historyChanges]);
 
   useEffect(() => {
     fetch("/api/status")
@@ -130,6 +156,12 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [copyState]);
 
+  useEffect(() => {
+    return () => {
+      if (historyFlushTimer.current) window.clearTimeout(historyFlushTimer.current);
+    };
+  }, []);
+
   async function runQuickReview(trigger = "manual") {
     lastQuickText.current = markdown;
     setQuickState("running");
@@ -141,6 +173,7 @@ export default function App() {
 
   function handleMarkdownChange(nextMarkdown) {
     hasUserEdited.current = true;
+    recordHistoryChange(markdown, nextMarkdown);
     setMarkdown(nextMarkdown);
   }
 
@@ -211,6 +244,71 @@ export default function App() {
     }
   }
 
+  function recordHistoryChange(previousMarkdown, nextMarkdown) {
+    const now = Date.now();
+    const result = mergePendingChange(pendingHistoryChange.current, previousMarkdown, nextMarkdown, now);
+    pendingHistoryChange.current = result.pending;
+    if (result.flushed) appendHistoryChange(result.flushed);
+    scheduleHistoryFlush();
+  }
+
+  function scheduleHistoryFlush() {
+    if (historyFlushTimer.current) window.clearTimeout(historyFlushTimer.current);
+    historyFlushTimer.current = window.setTimeout(() => flushHistoryChange(), 1600);
+  }
+
+  function flushHistoryChange() {
+    if (historyFlushTimer.current) {
+      window.clearTimeout(historyFlushTimer.current);
+      historyFlushTimer.current = null;
+    }
+    const finalized = finalizePendingChange(pendingHistoryChange.current);
+    pendingHistoryChange.current = null;
+    if (finalized) appendHistoryChange(finalized);
+    return finalized;
+  }
+
+  function appendHistoryChange(change) {
+    setHistoryAiCommits([]);
+    setHistoryChanges((current) => [...current, change].slice(-300));
+  }
+
+  function openHistoryDialog() {
+    flushHistoryChange();
+    setHistoryDialogOpen(true);
+  }
+
+  function clearHistory() {
+    pendingHistoryChange.current = null;
+    if (historyFlushTimer.current) window.clearTimeout(historyFlushTimer.current);
+    historyFlushTimer.current = null;
+    setHistoryAiCommits([]);
+    setHistoryAiError("");
+    setHistoryChanges([]);
+  }
+
+  async function analyzeHistoryCommits() {
+    const finalized = flushHistoryChange();
+    const changesForAnalysis = finalized ? [...historyChanges, finalized] : historyChanges;
+    const localCommitsForAnalysis = groupChangesIntoCommits(changesForAnalysis);
+    setHistoryAiState("running");
+    setHistoryAiError("");
+    try {
+      const result = await postJson("/api/history/commits", {
+        markdown,
+        changes: changesForAnalysis,
+        localCommits: localCommitsForAnalysis
+      });
+      setHistoryAiCommits(result.commits || []);
+      updateCostFromResult(result);
+      if (result.warning) setHistoryAiError(result.warning);
+    } catch (error) {
+      setHistoryAiError(error.message || "AI 聚合失败");
+    } finally {
+      setHistoryAiState("idle");
+    }
+  }
+
   function exportMarkdownFile() {
     const title = exportTitle(headings);
     const content = buildMarkdownExport(markdown, comments, exportIncludeComments);
@@ -263,6 +361,12 @@ export default function App() {
                 title="复制全文"
                 icon={Copy}
                 onClick={copyFullText}
+              />
+              <IconButton
+                label="历史"
+                title="文档历史"
+                icon={History}
+                onClick={openHistoryDialog}
               />
               <IconButton
                 label="导出"
@@ -376,6 +480,18 @@ export default function App() {
           busy={exportState === "pdf"}
           error={exportError}
           commentsCount={comments.length}
+        />
+      ) : null}
+      {historyDialogOpen ? (
+        <HistoryDialog
+          changes={historyChanges}
+          commits={visibleHistoryCommits}
+          onClose={() => setHistoryDialogOpen(false)}
+          onClear={clearHistory}
+          onAnalyze={analyzeHistoryCommits}
+          analyzing={historyAiState === "running"}
+          analyzeError={historyAiError}
+          aiActive={historyAiCommits.length > 0}
         />
       ) : null}
     </>
@@ -501,6 +617,111 @@ function ExportDialog({
   );
 }
 
+function HistoryDialog({ changes, commits, onClose, onClear, onAnalyze, analyzing, analyzeError, aiActive }) {
+  const recentChanges = [...changes].reverse();
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <section
+        className="history-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="文档历史"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header className="export-head">
+          <div>
+            <h2>文档历史</h2>
+            <div className="history-counts">
+              <span>{commits.length} commits</span>
+              <span>{changes.length} atomic changes</span>
+            </div>
+          </div>
+          <div className="history-head-actions">
+            <button className="text-button" onClick={onAnalyze} disabled={changes.length === 0 || analyzing}>
+              <Sparkles size={14} className={analyzing ? "spin" : ""} />
+              {aiActive ? "重新聚合" : "AI 聚合"}
+            </button>
+            <button className="text-button danger" onClick={onClear} disabled={changes.length === 0}>
+              清空
+            </button>
+            <button className="icon-only" title="关闭" onClick={onClose}>
+              <X size={17} />
+            </button>
+          </div>
+        </header>
+
+        <div className="history-layout">
+          <section className="history-section">
+            <h3>
+              <GitCommitHorizontal size={16} /> 聚合 commit
+            </h3>
+            {commits.length ? (
+              <div className="history-list">
+                {commits.map((commit) => (
+                  <article className="history-commit" key={commit.id}>
+                    <div className="history-commit-title">
+                      <span>{commit.message}</span>
+                      <small>{commit.changes.length}</small>
+                    </div>
+                    <p>{commit.summary}</p>
+                    <ul>
+                      {commit.changes.slice(0, 4).map((change) => (
+                        <li key={change.id}>
+                          {change.compactLabel || typeToChangeLabel(change.type)} · {change.headingText}
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="history-empty">暂无 commit</div>
+            )}
+            {analyzeError ? <p className="history-error">{analyzeError}</p> : null}
+          </section>
+
+          <section className="history-section">
+            <h3>
+              <History size={16} /> 原子记录
+            </h3>
+            {recentChanges.length ? (
+              <div className="history-list">
+                {recentChanges.map((change) => (
+                  <article className={`history-change ${change.type}`} key={change.id}>
+                    <div className="history-change-meta">
+                      <span>{change.compactLabel || typeToChangeLabel(change.type)}</span>
+                      <span>{change.headingText}</span>
+                      <time>{formatHistoryTime(change.updatedAt || change.createdAt)}</time>
+                    </div>
+                    <DiffPreview change={change} />
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="history-empty">暂无修改记录</div>
+            )}
+          </section>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function DiffPreview({ change }) {
+  if (change.type === "insert") {
+    return <p className="diff-line added">+ {serializeChangeText(change.afterText)}</p>;
+  }
+  if (change.type === "delete") {
+    return <p className="diff-line removed">- {serializeChangeText(change.beforeText)}</p>;
+  }
+  return (
+    <div className="diff-replace">
+      <p className="diff-line removed">- {serializeChangeText(change.beforeText)}</p>
+      <p className="diff-line added">+ {serializeChangeText(change.afterText)}</p>
+    </div>
+  );
+}
+
 function parseHeadings(markdown) {
   return markdown
     .split(/\r?\n/)
@@ -553,6 +774,36 @@ function slugify(text) {
 
 function commentKey(comment) {
   return [comment.type, comment.headingId, comment.category, comment.comment, comment.suggestion].join("|");
+}
+
+function loadHistoryChanges() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(historyStorageKey) || "[]");
+    return Array.isArray(stored) ? stored.map(hydrateHistoryChange) : [];
+  } catch {
+    return [];
+  }
+}
+
+function materializeAiCommits(aiCommits, changes) {
+  if (!aiCommits.length) return null;
+  const changeMap = new Map(changes.map((change) => [change.id, change]));
+  const commits = aiCommits
+    .map((commit, index) => {
+      const commitChanges = (commit.changeIds || []).map((id) => changeMap.get(id)).filter(Boolean);
+      return {
+        id: commit.id || `ai-commit-${index + 1}`,
+        message: commit.message,
+        summary: commit.summary,
+        changeIds: commitChanges.map((change) => change.id),
+        changes: commitChanges,
+        createdAt: commitChanges[0]?.createdAt,
+        updatedAt: commitChanges[commitChanges.length - 1]?.updatedAt,
+        source: commit.source || "openai:history"
+      };
+    })
+    .filter((commit) => commit.changes.length);
+  return commits.length ? commits : null;
 }
 
 function buildMarkdownExport(markdown, comments, includeComments) {
@@ -669,6 +920,15 @@ function categoryLabel(category) {
 
 function severityLabel(severity) {
   return { low: "轻", medium: "中", high: "高" }[severity] || severity || "中";
+}
+
+function typeToChangeLabel(type) {
+  return { insert: "新增", delete: "删除", replace: "修改" }[type] || "修改";
+}
+
+function formatHistoryTime(value) {
+  const date = value ? new Date(value) : new Date();
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function jobLabel(job, label) {

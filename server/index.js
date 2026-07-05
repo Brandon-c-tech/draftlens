@@ -9,6 +9,7 @@ import {
   parseHeadings
 } from "./review.js";
 import { createPdfBuffer, safeFilename } from "./export.js";
+import { analyzeHistoryCommits } from "./history.js";
 import { getCostSummary } from "./usage.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -46,6 +47,14 @@ app.post("/api/export/pdf", async (request, response) => {
       `attachment; filename="writing-export.pdf"; filename*=UTF-8''${encodeURIComponent(`${filename}.pdf`)}`
     );
     response.send(buffer);
+  } catch (error) {
+    response.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/history/commits", async (request, response) => {
+  try {
+    response.json(await analyzeHistoryCommits(normalizeHistoryPayload(request.body)));
   } catch (error) {
     response.status(500).json({ error: error.message });
   }
@@ -122,6 +131,14 @@ function normalizeExportPayload(body = {}) {
     comments: Array.isArray(body.comments) ? body.comments : [],
     includeComments: Boolean(body.includeComments),
     title: typeof body.title === "string" ? body.title : "writing-export"
+  };
+}
+
+function normalizeHistoryPayload(body = {}) {
+  return {
+    markdown: typeof body.markdown === "string" ? body.markdown : "",
+    changes: Array.isArray(body.changes) ? body.changes.slice(-80) : [],
+    localCommits: Array.isArray(body.localCommits) ? body.localCommits.slice(-20) : []
   };
 }
 

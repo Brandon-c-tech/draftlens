@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["title", "repoSlug", "description", "documentPath", "readme", "commitMessage", "metadata"],
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "repoSlug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,90}[a-z0-9]$"
+    },
+    "description": {
+      "type": "string"
+    },
+    "documentPath": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]+\\.md$"
+    },
+    "readme": {
+      "type": "string"
+    },
+    "commitMessage": {
+      "type": "string"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "tags", "privacyNote"],
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8
+        },
+        "privacyNote": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -7,6 +7,7 @@ dist
 *.log
 .writing-coach-usage.json
 *.local.json
+.draftlens-github/
 
 # Scratch files outside the app source.
 output/

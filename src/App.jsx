@@ -6,8 +6,10 @@ import {
   FileDown,
   FileText,
   GitCommitHorizontal,
+  Github,
   History,
   ListTree,
+  Lock,
   Pencil,
   RefreshCw,
   Sparkles,
@@ -43,9 +45,12 @@ const starterMarkdown = `# 一个新的想法
 const quickDelayMs = 1400;
 const deepIdleMs = 12000;
 const minDeepDelta = 180;
+const documentIdStorageKey = "draftlens.document.id.v1";
 const historyStorageKey = "draftlens.history.changes.v1";
+const githubRepoStorageKey = "draftlens.github.repo.v1";
 
 export default function App() {
+  const [documentId] = useState(() => getOrCreateDocumentId());
   const [markdown, setMarkdown] = useState(() => localStorage.getItem("writing-coach.md") || starterMarkdown);
   const [historyChanges, setHistoryChanges] = useState(() => loadHistoryChanges());
   const [comments, setComments] = useState([]);
@@ -65,6 +70,14 @@ export default function App() {
   const [historyAiCommits, setHistoryAiCommits] = useState([]);
   const [historyAiState, setHistoryAiState] = useState("idle");
   const [historyAiError, setHistoryAiError] = useState("");
+  const [githubDialogOpen, setGithubDialogOpen] = useState(false);
+  const [githubAuth, setGithubAuth] = useState(null);
+  const [githubPlan, setGithubPlan] = useState(null);
+  const [githubPlanSource, setGithubPlanSource] = useState("");
+  const [githubState, setGithubState] = useState("idle");
+  const [githubError, setGithubError] = useState("");
+  const [githubConfirm, setGithubConfirm] = useState(false);
+  const [githubRepo, setGithubRepo] = useState(() => loadGithubRepo());
   const [lastDeepText, setLastDeepText] = useState("");
   const lastEditAt = useRef(Date.now());
   const lastQuickText = useRef("");
@@ -309,6 +322,83 @@ export default function App() {
     }
   }
 
+  async function openGithubDialog() {
+    flushHistoryChange();
+    setGithubDialogOpen(true);
+    setGithubError("");
+    setGithubState("checking");
+    try {
+      setGithubAuth(await fetchJson("/api/github/status"));
+    } catch (error) {
+      setGithubAuth({ available: false, authenticated: false, error: error.message });
+    } finally {
+      setGithubState("idle");
+    }
+  }
+
+  async function generateGithubPlan() {
+    const changesForSync = flushHistoryForRequest();
+    setGithubState("planning");
+    setGithubError("");
+    try {
+      const result = await postJson("/api/github/plan", githubPayload(changesForSync));
+      setGithubPlan(result.plan || null);
+      setGithubPlanSource(result.source || "");
+      setGithubError(result.warning || "");
+    } catch (error) {
+      setGithubError(error.message || "生成 GitHub repo 计划失败");
+    } finally {
+      setGithubState("idle");
+    }
+  }
+
+  async function syncGithubRepo() {
+    if (!githubPlan) return;
+    const changesForSync = flushHistoryForRequest();
+    setGithubState("syncing");
+    setGithubError("");
+    try {
+      const result = await postJson("/api/github/sync", {
+        ...githubPayload(changesForSync),
+        plan: githubPlan,
+        confirmed: githubConfirm
+      });
+      setGithubRepo(result.repo || null);
+      if (result.repo) localStorage.setItem(githubRepoStorageKey, JSON.stringify(result.repo));
+      setGithubError(result.status === "unchanged" ? "GitHub repo 已是最新，没有新的 commit。" : "");
+      setGithubConfirm(false);
+    } catch (error) {
+      setGithubError(error.message || "GitHub 同步失败");
+    } finally {
+      setGithubState("idle");
+    }
+  }
+
+  function flushHistoryForRequest() {
+    const finalized = flushHistoryChange();
+    return finalized ? [...historyChanges, finalized] : historyChanges;
+  }
+
+  function githubPayload(changesForSync) {
+    const commitsForSync =
+      materializeAiCommits(historyAiCommits, changesForSync) || groupChangesIntoCommits(changesForSync);
+    return {
+      documentId,
+      markdown,
+      headings,
+      comments,
+      historyChanges: changesForSync,
+      existingRepo: githubRepo,
+      commits: commitsForSync.map((commit) => ({
+        id: commit.id,
+        message: commit.message,
+        summary: commit.summary,
+        changeIds: commit.changeIds || commit.changes?.map((change) => change.id) || [],
+        source: commit.source || "local"
+      }))
+    };
+  }
+
   function exportMarkdownFile() {
     const title = exportTitle(headings);
     const content = buildMarkdownExport(markdown, comments, exportIncludeComments);
@@ -376,6 +466,13 @@ export default function App() {
                   setExportError("");
                   setExportDialogOpen(true);
                 }}
+              />
+              <IconButton
+                label="GitHub"
+                title="GitHub 文档库"
+                icon={Github}
+                onClick={openGithubDialog}
+                busy={githubState === "checking" || githubState === "planning" || githubState === "syncing"}
               />
               <IconButton
                 label="快评"
@@ -492,6 +589,21 @@ export default function App() {
           analyzing={historyAiState === "running"}
           analyzeError={historyAiError}
           aiActive={historyAiCommits.length > 0}
+        />
+      ) : null}
+      {githubDialogOpen ? (
+        <GithubDialog
+          auth={githubAuth}
+          plan={githubPlan}
+          planSource={githubPlanSource}
+          repo={githubRepo}
+          state={githubState}
+          error={githubError}
+          confirmed={githubConfirm}
+          onConfirmedChange={setGithubConfirm}
+          onClose={() => setGithubDialogOpen(false)}
+          onPlan={generateGithubPlan}
+          onSync={syncGithubRepo}
         />
       ) : null}
     </>
@@ -707,6 +819,111 @@ function HistoryDialog({ changes, commits, onClose, onClear, onAnalyze, analyzin
   );
 }
 
+function GithubDialog({
+  auth,
+  plan,
+  planSource,
+  repo,
+  state,
+  error,
+  confirmed,
+  onConfirmedChange,
+  onClose,
+  onPlan,
+  onSync
+}) {
+  const busy = state === "checking" || state === "planning" || state === "syncing";
+  const ready = Boolean(auth?.available && auth?.authenticated);
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <section
+        className="github-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="GitHub 文档库"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header className="export-head">
+          <div>
+            <h2>GitHub 文档库</h2>
+            <div className="github-auth">
+              <Lock size={14} />
+              <span>{githubAuthLabel(auth, state)}</span>
+            </div>
+          </div>
+          <button className="icon-only" title="关闭" onClick={onClose}>
+            <X size={17} />
+          </button>
+        </header>
+
+        <div className="github-layout">
+          <section className="github-panel">
+            <h3>
+              <Github size={16} /> repo 计划
+            </h3>
+            {plan ? (
+              <div className="github-plan">
+                <div>
+                  <span>Repo</span>
+                  <strong>{plan.repoSlug}</strong>
+                </div>
+                <div>
+                  <span>Path</span>
+                  <strong>{plan.documentPath}</strong>
+                </div>
+                <div>
+                  <span>Commit</span>
+                  <strong>{plan.commitMessage}</strong>
+                </div>
+                <p>{plan.description}</p>
+                <small>{planSource === "codex" ? "Codex 计划" : "本地计划"}</small>
+              </div>
+            ) : (
+              <div className="history-empty compact">暂无 repo 计划</div>
+            )}
+            <button className="export-button secondary full-width" onClick={onPlan} disabled={busy}>
+              <Sparkles size={17} className={state === "planning" ? "spin" : ""} />
+              <span>{state === "planning" ? "生成中" : "生成计划"}</span>
+            </button>
+          </section>
+
+          <section className="github-panel">
+            <h3>
+              <Lock size={16} /> private sync
+            </h3>
+            {repo ? (
+              <a className="repo-link" href={repo.url} target="_blank" rel="noreferrer">
+                {repo.fullName}
+              </a>
+            ) : (
+              <div className="history-empty compact">还没有同步 repo</div>
+            )}
+            <label className="checkbox-row github-confirm">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(event) => onConfirmedChange(event.target.checked)}
+              />
+              <span>确认上传当前文档、历史和评论到 GitHub private repo</span>
+            </label>
+            <button
+              className="export-button primary full-width"
+              onClick={onSync}
+              disabled={!ready || !plan || !confirmed || busy}
+            >
+              <Github size={17} className={state === "syncing" ? "spin" : ""} />
+              <span>{state === "syncing" ? "同步中" : "同步 private repo"}</span>
+            </button>
+          </section>
+        </div>
+
+        {error ? <p className="export-error">{error}</p> : null}
+      </section>
+    </div>
+  );
+}
+
 function DiffPreview({ change }) {
   if (change.type === "insert") {
     return <p className="diff-line added">+ {serializeChangeText(change.afterText)}</p>;
@@ -783,6 +1000,26 @@ function loadHistoryChanges() {
   } catch {
     return [];
   }
+}
+
+function loadGithubRepo() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(githubRepoStorageKey) || "null");
+    return stored && typeof stored === "object" ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function getOrCreateDocumentId() {
+  const stored = localStorage.getItem(documentIdStorageKey);
+  if (stored) return stored;
+  const next =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID()
+      : `doc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  localStorage.setItem(documentIdStorageKey, next);
+  return next;
 }
 
 function materializeAiCommits(aiCommits, changes) {
@@ -929,6 +1166,14 @@ function typeToChangeLabel(type) {
 function formatHistoryTime(value) {
   const date = value ? new Date(value) : new Date();
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function githubAuthLabel(auth, state) {
+  if (state === "checking") return "检查 gh 状态";
+  if (!auth) return "未检查";
+  if (!auth.available) return "gh 不可用";
+  if (!auth.authenticated) return "gh 未登录";
+  return `已连接 @${auth.login}`;
 }
 
 function jobLabel(job, label) {

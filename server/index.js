@@ -9,6 +9,7 @@ import {
   parseHeadings
 } from "./review.js";
 import { createPdfBuffer, safeFilename } from "./export.js";
+import { githubStatus, planGithubDocument, syncGithubDocument } from "./github-store.js";
 import { analyzeHistoryCommits } from "./history.js";
 import { getCostSummary } from "./usage.js";
 
@@ -36,6 +37,10 @@ app.get("/api/cost", async (_request, response) => {
   response.json(await getCostSummary());
 });
 
+app.get("/api/github/status", async (_request, response) => {
+  response.json(await githubStatus({ cwd: rootDir }));
+});
+
 app.post("/api/export/pdf", async (request, response) => {
   const payload = normalizeExportPayload(request.body);
   try {
@@ -55,6 +60,22 @@ app.post("/api/export/pdf", async (request, response) => {
 app.post("/api/history/commits", async (request, response) => {
   try {
     response.json(await analyzeHistoryCommits(normalizeHistoryPayload(request.body)));
+  } catch (error) {
+    response.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/github/plan", async (request, response) => {
+  try {
+    response.json(await planGithubDocument(normalizeGithubPayload(request.body)));
+  } catch (error) {
+    response.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/github/sync", async (request, response) => {
+  try {
+    response.json(await syncGithubDocument(normalizeGithubPayload(request.body), { cwd: rootDir }));
   } catch (error) {
     response.status(500).json({ error: error.message });
   }
@@ -139,6 +160,22 @@ function normalizeHistoryPayload(body = {}) {
     markdown: typeof body.markdown === "string" ? body.markdown : "",
     changes: Array.isArray(body.changes) ? body.changes.slice(-80) : [],
     localCommits: Array.isArray(body.localCommits) ? body.localCommits.slice(-20) : []
+  };
+}
+
+function normalizeGithubPayload(body = {}) {
+  const markdown = typeof body.markdown === "string" ? body.markdown : "";
+  return {
+    cwd: rootDir,
+    markdown,
+    documentId: typeof body.documentId === "string" ? body.documentId : "",
+    headings: Array.isArray(body.headings) && body.headings.length ? body.headings : parseHeadings(markdown),
+    comments: Array.isArray(body.comments) ? body.comments : [],
+    historyChanges: Array.isArray(body.historyChanges) ? body.historyChanges.slice(-300) : [],
+    commits: Array.isArray(body.commits) ? body.commits.slice(-50) : [],
+    existingRepo: body.existingRepo && typeof body.existingRepo === "object" ? body.existingRepo : null,
+    plan: body.plan && typeof body.plan === "object" ? body.plan : null,
+    confirmed: Boolean(body.confirmed)
   };
 }
 
